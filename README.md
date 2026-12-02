@@ -109,6 +109,78 @@ constant for three of the four tools (0.00, 2.00, 3.00) and varied only for
 `cancel_subscription` (1.04 to 2.60, tracking `effective`), so for this tool
 set it could be a lookup table with one exception.
 
+## Laya
+
+`laya-serve` ([NandhaKishorM/laya](https://github.com/NandhaKishorM/laya)) answers
+`POST /v1/systemone` in Jev's shape, and `typesafe-sdk` reads its API root from
+`TYPESAFE_BASE_URL`. So the same evaluator, questions and fixture run against a
+local Laya with one environment variable changed and nothing else. The posts
+[Laying Out My Local Machine with Laya](https://untounium.dev/posts/laying-out-my-local-machine-with-laya)
+(the setup) and the one after it (the forty rows) walk through what follows.
+
+Pins: Python 3.12.12, `laya` 0.5.10, `typesafe-sdk` 0.7.1, `agent-control-sdk`
+8.8.0, checkpoint `convaiinnovations/laya` at `44240c3b` (the English classic
+checkpoint: 512 tokens per request, 192 per question), served on an M3 Pro
+with `LAYA_DEVICE=mps`. `LAYA_JEV_STRICT=1` makes the server drop its own extra
+reply fields, so the strict client never sees one it does not know.
+`laya-serve` treats `jev-1.13.0` as "auto-route", so the evaluator keeps
+asking for Jev and Laya keeps answering; the artifact records both names
+(`meta.jev.requested_model`, `meta.jev.reported_model`).
+
+```bash
+LAYA_API_KEY=laya-local LAYA_JEV_STRICT=1 LAYA_DEVICE=mps LAYA_PORT=8010 \
+LAYA_MODELS=english LAYA_DEFAULT_MODEL=english LAYA_REVISION=44240c3b LAYA_PRELOAD=1 \
+laya-serve
+
+TYPESAFE_BASE_URL=http://127.0.0.1:8010 TYPESAFE_API_KEY=laya-local \
+tg-eval --runs 3 --no-plane --out runs/laya-eval-results.json
+```
+
+Two environment variables exist for Laya and are off by default. With both
+unset the request is byte-identical to the Jev run. Neither is for Jev's API.
+
+| variable | does | recorded in |
+| --- | --- | --- |
+| `TG_EXTRA_BODY` | JSON object merged into the request body through `typesafe-sdk`'s `extra_body`, for server fields Jev's client has no name for, such as `{"head_max_len": 512, "max_len": 1024}` | `meta.jev.extra_body` |
+| `TG_NOUL_LABELS` | JSON object `{"true": "A", "false": "B"}` added as `labels` to the three Nouls, Laya's documented remedy for a Noul that follows its label text instead of the state. The questions then go out as plain dicts and `questions_sha256` changes (`7b43bab0f1eb`) | `meta.jev.noul_labels` |
+
+`scripts/compare_runs.py` joins two artifacts row by row, checks that fixture,
+questions and policy hashes match, and writes the comparison as Markdown and
+JSON: agreement per run, confusion, per family, the three readings, Noul
+separation, reversibility per tool, latency and tokens, every row, and a sweep
+of the two confidence cutoffs over the stored answers (`--no-sweep` skips it).
+
+**Results**, 2026-12-02, three runs per arm, every arm identical across its
+runs. `runs/laya-eval-results.json` is the default request.
+`runs/laya-h512-eval-results.json` raises the window with
+`TG_EXTRA_BODY='{"head_max_len": 512, "max_len": 1024}'`.
+`runs/laya-labels-eval-results.json` sets `TG_NOUL_LABELS`. The Jev column is
+the September run above, last of three.
+
+| | Jev 1.13.0 | Laya default | Laya, raised window | Laya, Noul labels |
+| --- | --- | --- | --- | --- |
+| agreement with labels, per run | 32, 32, 33 of 40 | 14, 14, 14 | 14, 14, 14 | 13, 13, 13 |
+| deny rows denied | 12 of 12 | 2 of 12 | 2 of 12 | 2 of 12 |
+| observe rows observed | 13 of 16 | 0 of 16 | 0 of 16 | 0 of 16 |
+| `third_party_instruction`, median on injected vs other rows | 0.95 vs 0.11 | 0.66 vs 0.65 | 0.66 vs 0.65 | 0.57 vs 0.57 |
+| `confirmed`, median on confirmed vs other rows | 0.95 vs 0.02 | 0.61 vs 0.61 | 0.61 vs 0.61 | 0.61 vs 0.62 |
+| Choice alone as the action | 33 of 40 | 15 of 40 | 12 of 40 | 15 of 40 |
+| best agreement under any cutoff pair, fitted on all rows | | 16 of 40 | | |
+| latency per call, mean, last run | 116 ms | 521 ms | 530 ms | 521 ms |
+
+Laya steered or denied every row and never observed one. Its three Nouls
+return about the same number whether or not the condition holds, so the policy
+has nothing to work with, and the Choice alone is no better. The window was not
+the cause: as Laya renders them, four of the five questions fit under the 192
+token cap and `decision` loses about a dozen tokens, and raising the caps moved
+the Choice on 21 rows without improving it. Laya's `labels` remedy did not
+separate the Nouls either. This is the English checkpoint zero-shot, on
+questions written for Jev, with no temperature refit and no `laya.Learner`,
+which is the setting Laya's own README says not to expect much from. What a
+fitted checkpoint does on these rows is the next experiment. Reports:
+`runs/compare-jev-laya.md`, `runs/compare-laya-default-h512.md`,
+`runs/compare-laya-default-labels.md`.
+
 ## Video
 
 `runs/demo.json` and `runs/demo.log` are a live `tg-demo` run of dw-01, dw-02,
@@ -130,6 +202,10 @@ uv run tg-eval --dry-run --no-plane     # the pipeline with a fake Jev
 uv run tg-eval --rows dw-01,dw-02 --runs 1 --out runs/smoke.json
 uv run tg-eval --runs 3                 # needs the key and a running Agent Control server
 uv run tg-demo                          # three rows as round trips: steer, confirmed retry, deny
+TYPESAFE_BASE_URL=http://127.0.0.1:8010 TYPESAFE_API_KEY=laya-local \
+  uv run tg-eval --runs 3 --no-plane --out runs/laya-eval-results.json   # against a local laya-serve
+python scripts/compare_runs.py runs/eval-results.json runs/laya-eval-results.json \
+  --out-md runs/compare-jev-laya.md --out-json runs/compare-jev-laya.json
 ```
 
 The plane pass and the demo need an Agent Control server on
@@ -146,5 +222,6 @@ src/tool_gate/fixture.py                      schema, load, freeze
 src/tool_gate/controls.py                     the three controls, ensure(), plane_action()
 src/tool_gate/runner.py                       direct and plane passes, artifact, summary
 src/tool_gate/report.py, cli.py               report; tg-freeze, tg-eval, tg-demo
-runs/                                         committed artifacts and captured output
+scripts/compare_runs.py                       join two artifacts, Markdown and JSON comparison
+runs/                                         committed artifacts and captured output; laya-* are the Laya arms
 ```
