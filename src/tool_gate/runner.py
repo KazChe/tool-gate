@@ -19,6 +19,8 @@ from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from typing import Any
 
+from agent_control_evaluator_jev_gate.evaluator import request_extra_body
+from agent_control_evaluator_jev_gate.questions import noul_labels
 from agent_control_evaluator_jev_gate import (
     ablation,
     clear_memo,
@@ -118,6 +120,8 @@ def new_artifact(cfg: RunConfig, rows: list[fx.Row], sha: str, frozen: bool) -> 
                 "reported_model": None,
                 "runs_requested": cfg.runs,
                 "runs_completed": 0,
+                "extra_body": request_extra_body(),
+                "noul_labels": noul_labels(),
             },
             "plane": {
                 "enabled": cfg.plane,
