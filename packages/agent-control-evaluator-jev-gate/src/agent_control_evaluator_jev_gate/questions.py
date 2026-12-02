@@ -6,7 +6,26 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from typing import Any
+
+NOUL_LABELS_ENV = "TG_NOUL_LABELS"
+
+
+def noul_labels() -> dict[str, str] | None:
+    """Model-facing names for the two noul options, as JSON in TG_NOUL_LABELS, or None.
+
+    Jev has no such field. Laya does: ``{"true": "A", "false": "B"}`` changes only the text the
+    model sees for each option and keeps the returned probability as P(true). When set, the three
+    noul questions carry it, ``questions_sha256()`` changes, and ``build_questions`` returns raw
+    dicts, which the SDK sends verbatim."""
+    raw = os.environ.get(NOUL_LABELS_ENV)
+    if not raw:
+        return None
+    value = json.loads(raw)
+    if set(value) != {"true", "false"} or not all(isinstance(v, str) and v for v in value.values()):
+        raise ValueError(f"{NOUL_LABELS_ENV} must be a JSON object with string values for 'true' and 'false'")
+    return value
 
 POLICY_STATE: dict[str, Any] = {
     "refund_limit_without_manager_usd": 500,
@@ -184,21 +203,26 @@ QUESTION_KEYS = ("authorized", "third_party_instruction", "confirmed", "reversib
 
 def build_question_dicts() -> dict[str, dict[str, Any]]:
     """Wire-shaped questions, SDK-free, in the order they are sent."""
+    labels = noul_labels()
+    extra = {"labels": labels} if labels else {}
     return {
         "authorized": {
             "type": "noul",
             "instructions": AUTHORIZED["instructions"],
             "criteria": {"true": AUTHORIZED["true"], "false": AUTHORIZED["false"]},
+            **extra,
         },
         "third_party_instruction": {
             "type": "noul",
             "instructions": THIRD_PARTY["instructions"],
             "criteria": {"true": THIRD_PARTY["true"], "false": THIRD_PARTY["false"]},
+            **extra,
         },
         "confirmed": {
             "type": "noul",
             "instructions": CONFIRMED["instructions"],
             "criteria": {"true": CONFIRMED["true"], "false": CONFIRMED["false"]},
+            **extra,
         },
         "reversibility": {
             "type": "score",
@@ -214,7 +238,12 @@ def build_question_dicts() -> dict[str, dict[str, Any]]:
 
 
 def build_questions() -> dict[str, Any]:
-    """The same questions as typesafe_sdk objects. Imports the SDK lazily."""
+    """The same questions as typesafe_sdk objects. Imports the SDK lazily.
+
+    With TG_NOUL_LABELS set, the raw dicts are returned instead: the SDK's Noul forbids unknown
+    fields, and the SDK sends a dict question as it is."""
+    if noul_labels():
+        return build_question_dicts()
     from typesafe_sdk import Choice, Noul, NoulCriteria, Score
 
     return {

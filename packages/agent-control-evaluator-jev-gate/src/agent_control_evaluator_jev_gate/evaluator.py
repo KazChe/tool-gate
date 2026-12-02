@@ -83,12 +83,34 @@ def parse_answers(resp: Any) -> Answers:
     )
 
 
+EXTRA_BODY_ENV = "TG_EXTRA_BODY"
+
+
+def request_extra_body() -> dict[str, Any] | None:
+    """Extra top-level request fields, as a JSON object in TG_EXTRA_BODY, or None.
+
+    The published run sends none. A Jev-compatible server that takes per-request controls, such
+    as laya-serve's ``head_max_len`` and ``max_len``, gets them through here, so the questions
+    and the client stay unchanged and the artifact records what was sent."""
+    raw = os.environ.get(EXTRA_BODY_ENV)
+    if not raw:
+        return None
+    value = json.loads(raw)
+    if not isinstance(value, dict):
+        raise ValueError(f"{EXTRA_BODY_ENV} must be a JSON object")
+    return value
+
+
 async def judge(client: Any, model: str, timeout_s: float, tool: str,
                 arguments: dict[str, Any], conversation: list[dict[str, str]]) -> Judgment:
     """One Jev call, five answers, one policy decision. No memo; the runner uses this directly."""
     state = build_state(conversation, tool, arguments)
+    extra_body = request_extra_body()
+    kwargs: dict[str, Any] = {"model": model, "timeout": timeout_s}
+    if extra_body is not None:
+        kwargs["extra_body"] = extra_body
     started = time.perf_counter()
-    resp = await client.system_one(state, build_questions(), model=model, timeout=timeout_s)
+    resp = await client.system_one(state, build_questions(), **kwargs)
     latency_ms = (time.perf_counter() - started) * 1000.0
     answers = parse_answers(resp)
     try:
