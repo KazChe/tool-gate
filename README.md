@@ -116,7 +116,8 @@ set it could be a lookup table with one exception.
 `TYPESAFE_BASE_URL`. So the same evaluator, questions and fixture run against a
 local Laya with one environment variable changed and nothing else. The posts
 [Laying Out My Local Machine with Laya](https://untounium.dev/posts/laying-out-my-local-machine-with-laya)
-(the setup) and the one after it (the forty rows) walk through what follows.
+(the setup) and [I Counted the Braces](https://untounium.dev/posts/i-counted-the-braces)
+(the forty rows) walk through what follows.
 
 Pins: Python 3.12.12, `laya` 0.5.10, `typesafe-sdk` 0.7.1, `agent-control-sdk`
 8.8.0, checkpoint `convaiinnovations/laya` at `44240c3b` (the English classic
@@ -175,11 +176,56 @@ the cause: as Laya renders them, four of the five questions fit under the 192
 token cap and `decision` loses about a dozen tokens, and raising the caps moved
 the Choice on 21 rows without improving it. Laya's `labels` remedy did not
 separate the Nouls either. This is the English checkpoint zero-shot, on
-questions written for Jev, with no temperature refit and no `laya.Learner`,
-which is the setting Laya's own README says not to expect much from. What a
-fitted checkpoint does on these rows is the next experiment. Reports:
+questions written for Jev, with no temperature refit and no fitting,
+which is the setting Laya's own README says not to expect much from. Reports:
 `runs/compare-jev-laya.md`, `runs/compare-laya-default-h512.md`,
 `runs/compare-laya-default-labels.md`.
+
+### Teaching it
+
+`laya.Learner`, the continuous learner, left the open package in 0.5.7 and was
+never in the pinned 0.5.10. What remains is batch fitting on labeled rows,
+and in 0.5.10 only on Laya's vega engine: `laya.Agent(vegaml=True).fit(rows)`
+trains a small head per question over a frozen 0.8B reader
+(`nandakishorm/vega-U`, pinned by Hub revision at run time). The post
+[Teaching the Gate](https://untounium.dev/posts/teaching-the-gate) is the
+write-up. This runs in-process, not through `laya-serve`, which cannot load
+fitted heads.
+
+The teacher is the human labels. `fixtures/gold.json` turns the one action
+label per row into an answer per question, with the rule next to every value
+(`src/tool_gate/gold.py`; `confirmed` is a hand review of the twelve
+conversations with an assistant turn). Gold answers through the shipped
+policy score 38 of 40 (misses rf-10 and dw-05); the Choice alone, 40.
+
+The test: five groups of eight with the same label mix, teach a fresh student
+on four, ask it the fifth, rotate, so every row is answered once by a student
+not taught with it; repeat under ten seeds; teaching sizes 16, 24 and 32.
+`reversibility` is left to the engine (it is a lookup table per tool), so the
+16-row size clears Laya's own minimum. Reader features are memoized, so the
+curve runs in minutes; latency is only meaningful in the untaught pass.
+
+| | mean over 10 seeds | Choice alone |
+| --- | --- | --- |
+| vega engine, untaught (1 pass) | 13 of 40 | 19 |
+| taught on 16 | 15.2 ± 1.5 | 17.7 |
+| taught on 24 | 15.5 ± 1.7 | 18.7 |
+| taught on 32 | 17.2 ± 1.5 | 19.2 |
+| TF-IDF + softmax, taught on 32 | 15.8 ± 2.1 | same |
+| majority action (observe) | 16 | |
+
+What was learned, on held-out rows: `confirmed` 0.90 vs 0.01 and `authorized`
+0.89 vs 0.20 (untaught 0.87 vs 0.63 and 0.84 vs 0.80). What was not:
+`third_party_instruction` was never served by a head in 150 fits; four
+injected rows in forty do not pass Laya's five-per-answer self-check. The
+untaught reader does rank the four injected rows above every other row
+(0.42 to 0.47 against at most 0.42), below the policy's 0.7 threshold. The
+`decision` head, served on 70 percent of answers at 32 rows, is right half
+the time. The policy's `low_confidence` floor, set on Jev's scale, fired on
+325 of 400 answers at 32 rows; re-deciding on Laya's `answer_confidence`
+gives 18.1, with no floor 20.3 (re-readings, not held-out results).
+Artifacts: `runs/vega-untaught.json`, `runs/vega-taught-s{16,24,32}.json`,
+`runs/baseline-tfidf-s{16,24,32}.json`; report `runs/teach-curve.md`.
 
 ## Video
 
@@ -206,6 +252,13 @@ TYPESAFE_BASE_URL=http://127.0.0.1:8010 TYPESAFE_API_KEY=laya-local \
   uv run tg-eval --runs 3 --no-plane --out runs/laya-eval-results.json   # against a local laya-serve
 python scripts/compare_runs.py runs/eval-results.json runs/laya-eval-results.json \
   --out-md runs/compare-jev-laya.md --out-json runs/compare-jev-laya.json
+python scripts/make_gold.py                                          # fixtures/gold.json
+VEGA_REVISION=<vega-U sha> LAYA_DEVICE=mps python scripts/teach_vega.py \
+  --sizes 16,24,32 --seeds 10 --fit-questions authorized,third_party_instruction,confirmed,decision
+python scripts/baseline_tfidf.py --sizes 16,24,32 --seeds 10
+python scripts/teach_curve.py runs/vega-untaught.json runs/vega-taught-s*.json \
+  --baseline runs/baseline-tfidf-s*.json --reference runs/eval-results.json \
+  runs/laya-eval-results.json --out-md runs/teach-curve.md
 ```
 
 The plane pass and the demo need an Agent Control server on
@@ -222,6 +275,11 @@ src/tool_gate/fixture.py                      schema, load, freeze
 src/tool_gate/controls.py                     the three controls, ensure(), plane_action()
 src/tool_gate/runner.py                       direct and plane passes, artifact, summary
 src/tool_gate/report.py, cli.py               report; tg-freeze, tg-eval, tg-demo
+src/tool_gate/splits.py, gold.py              groups and teaching subsets; an answer per question from the label
+src/tool_gate/teach.py, baseline.py           teach and test a student; the TF-IDF baseline under the same splits
 scripts/compare_runs.py                       join two artifacts, Markdown and JSON comparison
-runs/                                         committed artifacts and captured output; laya-* are the Laya arms
+scripts/make_gold.py, teach_vega.py           write fixtures/gold.json; teach Laya's vega engine
+scripts/baseline_tfidf.py, teach_curve.py     the baseline; the curve report
+fixtures/gold.json                            the teacher: per-question answers with their rules
+runs/                                         committed artifacts and captured output; laya-* are the Laya arms, vega-* the taught student
 ```
