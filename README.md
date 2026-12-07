@@ -188,7 +188,7 @@ never in the pinned 0.5.10. What remains is batch fitting on labeled rows,
 and in 0.5.10 only on Laya's vega engine: `laya.Agent(vegaml=True).fit(rows)`
 trains a small head per question over a frozen 0.8B reader
 (`nandakishorm/vega-U`, pinned by Hub revision at run time). The post
-[Teaching the Gate](https://untounium.dev/posts/teaching-the-gate) is the
+[Teaching Laya](https://untounium.dev/posts/teaching-the-gate) is the
 write-up. This runs in-process, not through `laya-serve`, which cannot load
 fitted heads.
 
